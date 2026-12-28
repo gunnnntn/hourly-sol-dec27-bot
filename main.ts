@@ -48,17 +48,17 @@ interface Metric {
 }
 
 // ---- strategy constants (round numbers, deliberately not dev-tuned) ----
-const ENTRY_SCORE = 0.004;      // blended score needed to open a slot
-const ENTRY_SCORE_WEAK = 0.009; // higher bar when the regime is weak
-const KEEP_SCORE = -0.005;      // latch: held names survive down to here
-const SWAP_MARGIN = 0.011;      // challenger must beat a held name by this
-const MIN_HOLD = 6;             // bars before a non-risk rotation exit
-const COOLDOWN = 5;             // bars before re-entering a sold name
-const RISK_R3 = -0.018;         // 3h drop that forces an exit
-const RISK_EMA_GAP = -0.016;    // close this far under EMA12 forces an exit
-const RISK_UNREAL = -0.032;     // unrealised loss that forces an exit
-const MAX_WEIGHT = 0.24;        // stay under the 25% cap with headroom
-const TOPUP_GAP = 0.07;         // only top up on a real weight drift
+const ENTRY_SCORE = 0.008;      // blended score needed to open a slot
+const ENTRY_SCORE_WEAK = 0.013; // higher bar when the regime is weak
+const KEEP_SCORE = -0.01;      // latch: held names survive down to here
+const SWAP_MARGIN = 0.018;      // challenger must beat a held name by this
+const MIN_HOLD = 10;             // bars before a non-risk rotation exit
+const COOLDOWN = 8;             // bars before re-entering a sold name
+const RISK_R3 = -0.035;         // 3h drop that forces an exit
+const RISK_EMA_GAP = -0.01;    // close this far under EMA12 forces an exit
+const RISK_UNREAL = -0.04;     // unrealised loss that forces an exit
+const MAX_WEIGHT = 0.17;        // stay under the 25% cap with headroom
+const TOPUP_GAP = 0.1;         // only top up on a real weight drift
 const PROBE_FRACTION = 0.03;    // pace-probe size (3% of equity)
 const SLIPPAGE_BPS = 120;
 const RISK_SLIPPAGE_BPS = 220;
@@ -71,6 +71,7 @@ const cooldownUntil = new Map<string, number>();
 let filledTrades = 0;
 let pendingOrders = 0;
 let probeSymbol: string | null = null;
+const confirmStreak = new Map<string, number>();
 let probeSeq = -100;
 
 function median(xs: number[]): number {
@@ -154,14 +155,17 @@ function decide(batch: Batch): Order[] {
   let slots: number;
   let exposure: number;
   let entryBar: number;
-  if (breadth >= 5 && med12 > 0.002) { slots = 4; exposure = 0.96; entryBar = ENTRY_SCORE; }
-  else if (breadth >= 4 && med12 > -0.002) { slots = 3; exposure = 0.72; entryBar = ENTRY_SCORE; }
-  else if (breadth >= 3 && med6 > 0) { slots = 2; exposure = 0.44; entryBar = ENTRY_SCORE_WEAK; }
-  else { slots = 1; exposure = 0.2; entryBar = ENTRY_SCORE_WEAK; }
-  const targetWeight = Math.min(MAX_WEIGHT, exposure / slots);
+  if (breadth >= 5 && med12 > 0.002) { slots = 4; exposure = 0.88; entryBar = ENTRY_SCORE; }
+  else if (breadth >= 4 && med12 > -0.002) { slots = 3; exposure = 0.66; entryBar = ENTRY_SCORE; }
+  else if (breadth >= 3 && med6 > 0) { slots = 2; exposure = 0.4; entryBar = ENTRY_SCORE_WEAK; }
+  else { slots = 1; exposure = 0.18; entryBar = ENTRY_SCORE_WEAK; }
+  // Only a broad, strong tape earns full per-name size; otherwise the
+  // smaller cap keeps a single false bounce from dominating the book.
+  const weightCap = breadth >= 6 && med12 > 0.01 ? 0.24 : MAX_WEIGHT;
+  const targetWeight = Math.min(weightCap, exposure / slots);
 
   const eligible = (m: Metric): boolean =>
-    m.score > entryBar && m.r6 > 0 && m.emaGap > -0.004 &&
+    m.score > entryBar && m.r6 > 0 && m.r3 < 0.025 && m.r12 > 0.004 && m.emaGap > 0 && m.emaGap < 0.015 &&
     (seq >= (cooldownUntil.get(m.symbol) ?? -1) || m.score > 0.016);
 
   const riskExit = (m: Metric, pos: Position): boolean => {
@@ -173,11 +177,14 @@ function decide(batch: Batch): Order[] {
   // Desired set: best eligible names, then latch held names back in unless a
   // challenger beats them by SWAP_MARGIN or the minimum hold has passed and
   // their score has decayed under the keep bar.
+  for (const m of metrics) {
+    confirmStreak.set(m.symbol, eligible(m) ? (confirmStreak.get(m.symbol) ?? 0) + 1 : 0);
+  }
   const desired = new Set<string>();
   for (const m of ranked) {
     if (desired.size >= slots) break;
-    if (eligible(m) || held.has(m.symbol)) {
-      if (eligible(m)) desired.add(m.symbol);
+    if (eligible(m) && (held.has(m.symbol) || (confirmStreak.get(m.symbol) ?? 0) >= 2)) {
+      desired.add(m.symbol);
     }
   }
   for (const sym of held.keys()) {
@@ -185,6 +192,9 @@ function decide(batch: Batch): Order[] {
     const m = bySymbol.get(sym);
     const pos = held.get(sym);
     if (!m || !pos || riskExit(m, pos)) continue;
+    // A pace-probe-sized position earns no latch privilege unless it
+    // independently passes the entry gate.
+    if (positionValue(pos) / equity < 0.05 && !eligible(m)) continue;
     const age = seq - (entrySeq.get(sym) ?? seq);
     const weakestNew = [...desired].filter((d) => !held.has(d))
       .sort((a, b) => (bySymbol.get(a)?.score ?? 0) - (bySymbol.get(b)?.score ?? 0))[0];
@@ -208,10 +218,15 @@ function decide(batch: Batch): Order[] {
   };
 
   // Sells first: anything held that is no longer desired.
+  const rebalanceBar = seq % 3 === 0;
   for (const [sym, pos] of held) {
     if (desired.has(sym)) continue;
     const m = bySymbol.get(sym);
     const risky = m ? riskExit(m, pos) : false;
+    if (!risky && !rebalanceBar) continue;
+    // Let a fresh pace probe ride a few bars instead of round-tripping it
+    // on the very next rebalance bar.
+    if (!risky && sym === probeSymbol && seq - probeSeq < 6) continue;
     push({
       side: 'sell', symbol: sym, qty: pos.qty,
       max_slippage_bps: risky ? RISK_SLIPPAGE_BPS : SLIPPAGE_BPS,
@@ -224,15 +239,15 @@ function decide(batch: Batch): Order[] {
   // Sell proceeds do not fund this reply, so buys are sized from cash on hand
   // and a rotation simply completes next bar.
   let cashLeft = cash * 0.995;
-  for (const m of ranked) {
+  for (const m of rebalanceBar ? ranked : []) {
     if (!desired.has(m.symbol)) continue;
     const pos = held.get(m.symbol);
     const weight = pos ? positionValue(pos) / equity : 0;
     let want = 0;
     if (!pos) want = targetWeight * equity;
-    else if (weight < targetWeight - TOPUP_GAP) want = (targetWeight - weight) * equity;
+    else if (weight < targetWeight - TOPUP_GAP && eligible(m)) want = (targetWeight - weight) * equity;
     if (want <= 0) continue;
-    const notional = Math.floor(Math.min(want, cashLeft, MAX_WEIGHT * equity));
+    const notional = Math.floor(Math.min(want, cashLeft, weightCap * equity));
     if (notional < Math.max(minNotional, equity * 0.02)) continue;
     push({
       side: 'buy', symbol: m.symbol,
