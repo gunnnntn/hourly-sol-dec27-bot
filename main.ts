@@ -48,8 +48,8 @@ interface Metric {
 }
 
 // ---- strategy constants (round numbers, deliberately not dev-tuned) ----
-const ENTRY_SCORE = 0.008;      // blended score needed to open a slot
-const ENTRY_SCORE_WEAK = 0.013; // higher bar when the regime is weak
+const ENTRY_SCORE = 0.012;      // blended score needed to open a slot
+const ENTRY_SCORE_WEAK = 0.018; // higher bar when the regime is weak
 const KEEP_SCORE = -0.01;      // latch: held names survive down to here
 const SWAP_MARGIN = 0.018;      // challenger must beat a held name by this
 const MIN_HOLD = 10;             // bars before a non-risk rotation exit
@@ -162,7 +162,7 @@ function decide(batch: Batch): Order[] {
   const targetWeight = Math.min(MAX_WEIGHT, exposure / slots);
 
   const eligible = (m: Metric): boolean =>
-    m.score > entryBar && m.r6 > 0 && m.r3 < 0.025 && m.r12 > 0.004 && m.emaGap > 0 && m.emaGap < 0.015 &&
+    m.score > entryBar && m.r6 > 0 && m.r3 < 0.025 && m.r12 > 0.008 && m.emaGap > 0 && m.emaGap < 0.015 &&
     (seq >= (cooldownUntil.get(m.symbol) ?? -1) || m.score > 0.016);
 
   const riskExit = (m: Metric, pos: Position): boolean => {
