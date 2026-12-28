@@ -155,14 +155,11 @@ function decide(batch: Batch): Order[] {
   let slots: number;
   let exposure: number;
   let entryBar: number;
-  if (breadth >= 5 && med12 > 0.002) { slots = 4; exposure = 0.88; entryBar = ENTRY_SCORE; }
-  else if (breadth >= 4 && med12 > -0.002) { slots = 3; exposure = 0.66; entryBar = ENTRY_SCORE; }
-  else if (breadth >= 3 && med6 > 0) { slots = 2; exposure = 0.4; entryBar = ENTRY_SCORE_WEAK; }
-  else { slots = 1; exposure = 0.18; entryBar = ENTRY_SCORE_WEAK; }
-  // Only a broad, strong tape earns full per-name size; otherwise the
-  // smaller cap keeps a single false bounce from dominating the book.
-  const weightCap = breadth >= 6 && med12 > 0.01 ? 0.24 : MAX_WEIGHT;
-  const targetWeight = Math.min(weightCap, exposure / slots);
+  if (breadth >= 5 && med12 > 0.002) { slots = 4; exposure = 0.68; entryBar = ENTRY_SCORE; }
+  else if (breadth >= 4 && med12 > -0.002) { slots = 3; exposure = 0.51; entryBar = ENTRY_SCORE; }
+  else if (breadth >= 3 && med6 > 0) { slots = 2; exposure = 0.34; entryBar = ENTRY_SCORE_WEAK; }
+  else { slots = 1; exposure = 0.17; entryBar = ENTRY_SCORE_WEAK; }
+  const targetWeight = Math.min(MAX_WEIGHT, exposure / slots);
 
   const eligible = (m: Metric): boolean =>
     m.score > entryBar && m.r6 > 0 && m.r3 < 0.025 && m.r12 > 0.004 && m.emaGap > 0 && m.emaGap < 0.015 &&
@@ -247,7 +244,7 @@ function decide(batch: Batch): Order[] {
     if (!pos) want = targetWeight * equity;
     else if (weight < targetWeight - TOPUP_GAP && eligible(m)) want = (targetWeight - weight) * equity;
     if (want <= 0) continue;
-    const notional = Math.floor(Math.min(want, cashLeft, weightCap * equity));
+    const notional = Math.floor(Math.min(want, cashLeft, MAX_WEIGHT * equity));
     if (notional < Math.max(minNotional, equity * 0.02)) continue;
     push({
       side: 'buy', symbol: m.symbol,
